@@ -13,13 +13,13 @@ MANIFEST = {
     },
     "modules": [{"type": "data", "uuid": "b3e8a4c1-2d7f-4f60-8a95-71c2e6d40f3a", "version": [1, 0, 0]}],
 }
-# Statue is 253 x 238 x 89; its centre sits 126 blocks along x from its corner.
+# Statue is 256 x 229 x 90; its centre sits 128 blocks along x from its corner.
 # It is loaded 10 blocks south (+z) of the player, facing the player (north).
 FUNCS = {
     # two areas because one ticking area may hold at most 100 chunks
-    "area": ["tickingarea add ~-130 ~ ~8 ~0 ~ ~102 dark_angel_a",
-             "tickingarea add ~1 ~ ~8 ~130 ~ ~102 dark_angel_b"],
-    "place": ["structure load dark_angel:statue ~-126 ~ ~10 0_degrees none layer_by_layer 60"],
+    "area": ["tickingarea add ~-132 ~ ~8 ~0 ~ ~102 dark_angel_a",
+             "tickingarea add ~1 ~ ~8 ~132 ~ ~102 dark_angel_b"],
+    "place": ["structure load dark_angel:statue ~-128 ~ ~10 0_degrees none layer_by_layer 60"],
     "cleanup": ["tickingarea remove dark_angel_a", "tickingarea remove dark_angel_b"],
 }
 
