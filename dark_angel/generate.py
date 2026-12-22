@@ -353,6 +353,11 @@ def lock(p, side, layer, r0, y_end):
     zs = running_mean(np.array(zs), 9)
     c = smoothstep(0.85, 1.0, t)                           # tip turns slightly
     xs = xs + rng.choice([-1, 1]) * 3.0 * c ** 1.5
+    # wind: locks fan out to their own side, more the further they fall, tips lifting toward horizontal
+    w = ((E[1] - ys) / max(E[1] - y_end, 1.0)) ** 1.1
+    wmax = (rng.uniform(34, 46) if kind == "back" else rng.uniform(26, 36)) * (1.0 - 0.12 * layer)
+    xs = xs + side * wmax * w
+    ys = ys + 0.3 * wmax * w ** 1.3
     hang = np.stack([xs, ys, zs], 1)
     P = np.concatenate([pts, hang])
     R = np.concatenate([np.full(len(pts), r0), r0 * (1 - 0.55 * t ** 1.6)])
