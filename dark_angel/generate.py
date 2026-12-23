@@ -7,6 +7,8 @@ import math
 import struct
 import sys
 import numpy as np
+import face
+from face import HCY, HRX, HRY, HRZ, head_hw
 
 rng = np.random.default_rng(7)
 
@@ -194,48 +196,7 @@ for s in (-1, 1):
 
 body.paint(SKIN)
 # ================================================================= HEAD (one continuous sculpted surface)
-HCY, HRX, HRY, HRZ = 195.9, 14.0, 17.4, 15.6   # skull ellipsoid (centre y, radii)
-HAIRLINE = 204.5
-
-
-def g2(x, y, cx, cy, sx, sy):
-    return np.exp(-0.5 * ((x - cx) / sx) ** 2 - 0.5 * ((y - cy) / sy) ** 2)
-
-
-def head_hw(y):
-    """Half-width of the head seen from the front: skull dome above, jaw tapering to the chin below."""
-    dome = HRX * np.sqrt(np.clip(1 - ((y - HCY) / HRY) ** 2, 0, 1))
-    jaw = 5.0 + 8.8 * smoothstep(176.0, 192.0, y) ** 0.85
-    return np.where(y >= 191, dome, jaw)
-
-
-def face_depth(x, y):
-    """z of the face surface (negative = forward). Base oval plus smooth features, so it is one surface."""
-    hw = np.maximum(head_hw(y), 1e-3)
-    Df = np.interp(y, [176, 180, 186, 192, 200, 206], [10.8, 12.3, 13.3, 14.0, 14.6, 14.2])
-    z = -Df * np.clip(1 - (x / hw) ** 2, 0, 1) ** 0.38
-    f = np.zeros_like(x)
-    for s in (-1, 1):
-        f += 1.3 * g2(x, y, 4.6 * s, 196.7, 3.2, 1.1)      # brow
-        f -= 2.2 * g2(x, y, 5.3 * s, 194.0, 2.0, 1.2)      # eye socket
-        f += 1.5 * g2(x, y, 7.7 * s, 191.4, 2.8, 2.0)      # cheekbone
-        f -= 0.8 * g2(x, y, 7.0 * s, 186.3, 2.4, 1.8)      # hollow under the cheekbone
-        f += 1.1 * g2(x, y, 2.0 * s, 188.6, 1.0, 0.9)      # nostril wing
-        f -= 0.8 * g2(x, y, 3.3 * s, 182.8, 0.8, 0.8)      # mouth corner
-    f += 0.6 * g2(x, y, 0, 196.9, 6.0, 1.2)                # brow band
-    f += 0.6 * g2(x, y, 0, 198.8, 2.0, 1.2)                # glabella: smooth bridge into the forehead
-    ny = np.clip((197.0 - y) / 8.4, 0, 1)                  # nose: bridge -> tip
-    amp = (0.8 + 3.6 * ny ** 1.6) * np.where(y < 188.6, np.exp(-((188.6 - y) / 0.9) ** 2), 1.0)
-    amp *= np.where(y > 197.5, np.exp(-((y - 197.5) / 1.0) ** 2), 1.0)
-    f += amp * np.exp(-0.5 * (x / (1.05 + 0.55 * ny)) ** 2)
-    f -= 0.4 * g2(x, y, 0, 185.2, 0.6, 0.8)                # philtrum
-    f += 1.5 * g2(x, y, 0, 183.6, 2.6, 0.75)               # upper lip
-    f += 1.4 * g2(x, y, 0, 182.0, 2.1, 0.8)                # lower lip
-    f -= 0.9 * g2(x, y, 0, 182.8, 2.4, 0.35)               # lip line
-    f -= 0.7 * g2(x, y, 0, 180.7, 2.0, 0.6)                # groove under the lower lip
-    f += 1.5 * g2(x, y, 0, 178.6, 2.4, 1.6)                # chin
-    return z - f
-
+HAIRLINE = 204.5  # the sculpted face blends into the plain skull around here
 
 hx_, hy_, hz_ = np.meshgrid(np.arange(-20, 21, dtype=float), np.arange(172, 218, dtype=float),
                             np.arange(-26, 22, dtype=float), indexing="ij")
@@ -244,7 +205,7 @@ skull = np.clip(1 - (hx2 / HRX) ** 2 - ((hy2 - HCY) / HRY) ** 2, 0, 1)
 hw2 = head_hw(hy2)
 m_face = (1 - smoothstep(0.72, 1.0, np.abs(hx2) / np.maximum(hw2, 1e-3))) * (1 - smoothstep(HAIRLINE - 1, HAIRLINE + 4, hy2))
 m_face = np.where(hy2 < 191, 1.0, m_face)
-front = m_face * face_depth(hx2, hy2) + (1 - m_face) * (-HRZ * np.sqrt(skull))
+front = m_face * -face.depth(hx2, hy2) + (1 - m_face) * (-HRZ * np.sqrt(skull))
 back = np.maximum(HRZ * np.sqrt(skull), 3.0)
 inside2 = (np.abs(hx2) <= hw2) & (hy2 >= 175.8 + 0.12 * hx2 ** 2)
 head = inside2[:, :, None] & (hz_ >= front[:, :, None]) & (hz_ <= back[:, :, None])
@@ -254,7 +215,7 @@ del hx_, hy_, hz_, head, hi
 
 # relabel feet / face
 lab[:, :int(17 - Y0), :][lab[:, :int(17 - Y0), :] == SKIN] = FEET
-sx, sy, sz = slice(-15 - X0, 16 - X0), slice(174 - Y0, int(HAIRLINE) + 2 - Y0), slice(Z0 - Z0, -5 - Z0)
+sx, sy, sz = slice(-15 - X0, 16 - X0), slice(174 - Y0, 209 - Y0), slice(Z0 - Z0, -5 - Z0)
 sub = lab[sx, sy, sz]
 sub[sub == SKIN] = FACE
 
@@ -368,7 +329,7 @@ def lock(p, side, layer, r0, y_end):
 cap = Field((-22, 172, -22), (22, 220, 22))
 cap.ellipsoid(HC, HR + 1.0, k=0)
 cap.paint(HAIR, only_empty=True,
-          where=lambda x, y, z: (z > -6) | (y > HAIRLINE + 0.5 - 0.03 * x * x))
+          where=lambda x, y, z: (z > -6) | ~face.in_window(x, y))
 tone[lab == HAIR] = -2
 fr = lab[:, :, :-6 - Z0]
 tone[:, :, :-6 - Z0][fr == HAIR] = 0  # no dark band along the hairline
@@ -385,7 +346,7 @@ for side in (-1, 1):
 
 # keep the face clear below the hairline
 fx, fy, fz = np.meshgrid(np.arange(X0, X1), np.arange(Y0, Y1), np.arange(Z0, Z1), indexing="ij")
-face_clear = (fz < -5) & (np.abs(fx) < head_hw(fy.astype(float)) * 0.97) & (fy > 174) & (fy < HAIRLINE - 0.03 * fx * fx)
+face_clear = (fz < -5) & face.in_window(fx, fy.astype(float))
 lab[face_clear & (lab == HAIR)] = EMPTY
 del fx, fy, fz
 
@@ -490,16 +451,12 @@ lab[keep] = pre_wing[keep]
 del pre_wing, keep
 
 # ================================================================= EYES
-ey = 194
-for s in (-1, 1):
-    for x in range(3, 9):
-        i, j = x * s - X0, ey - Y0
-        col = np.nonzero(lab[i, j, :] != EMPTY)[0]
-        if len(col) == 0:
-            continue
-        k = col.min()
+for u, ey in face.EYE_CELLS:
+    for x in {u, -u}:
+        i, j = x - X0, ey - Y0
+        k = np.nonzero(lab[i, j, :] != EMPTY)[0].min()
         lab[i, j, k] = EYE
-        if k - 1 >= 0 and lab[i, j, k - 1] == EMPTY:
+        if lab[i, j, k - 1] == EMPTY:
             lab[i, j, k - 1] = GLOW
 
 # ================================================================= HALO
@@ -547,7 +504,6 @@ BLOCKS = [  # name, states, avg colour (for previews)
 ]
 RAMPS = {
     SKIN: [2, 4, 5, 6, 7, 16, 8, 9, 11],
-    FACE: [4, 6, 7, 16, 9],
     LIGHT_SKIN: [5, 7, 8, 9, 10, 11, 12, 13],
     FEET: [5, 7, 8, 9, 10, 11, 12, 13],
     HAIR: [1, 2, 3, 4, 5, 6, 7],
@@ -577,8 +533,6 @@ nl = np.sqrt(nx * nx + ny * ny + nz * nz) + 1e-6
 Ldir = np.array([0.2, 0.9, -0.35])
 Ldir /= np.linalg.norm(Ldir)
 diffuse = np.clip((nx * Ldir[0] + ny * Ldir[1] + nz * Ldir[2]) / nl, 0, 1)
-Lf = np.array([0.15, 0.5, -0.85]) / np.linalg.norm([0.15, 0.5, -0.85])
-diffuse_face = np.clip((nx * Lf[0] + ny * Lf[1] + nz * Lf[2]) / nl, 0, 1)
 ao = 1 - box_blur(solid, 3)  # open space around the voxel
 del gx, gy, gz, nx, ny, nz, nl, sm
 
@@ -587,14 +541,13 @@ for region, ramp in RAMPS.items():
     m = lab == region
     if not m.any():
         continue
-    if region == FACE:  # face: light by surface angle, little ambient darkening from the hair around it
-        b = 1.0 * diffuse_face[m] + 0.25 * ao[m]
-    else:
-        b = 0.5 * diffuse[m] + 0.9 * ao[m] + rng.normal(0, 0.025, m.sum())
+    b = 0.5 * diffuse[m] + 0.9 * ao[m] + rng.normal(0, 0.025, m.sum())
     lo_, hi_ = np.percentile(b, [3, 97])
     q = np.clip((b - lo_) / (hi_ - lo_ + 1e-6), 0, 0.999)
     k = np.clip((q * len(ramp)).astype(int) + tone[m], 0, len(ramp) - 1)
     blk[m] = np.array(ramp)[k]
+fi, fj, _ = np.nonzero(lab == FACE)  # the face is painted by hand, column by column
+blk[lab == FACE] = np.array(face.TONE_BLOCKS)[face.paint()[fi + X0 - face.XS[0], fj + Y0 - face.YS[0]]]
 blk[lab == EYE] = 14
 blk[lab == GLOW] = 15
 
