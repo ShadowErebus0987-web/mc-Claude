@@ -3,12 +3,13 @@
 Axes: x = left/right, y = up (0 = ground), z = front(-) / back(+).
 Run: python3 generate.py  -> dark_angel.mcstructure + model.npz (for render.py)
 """
+import json
 import math
 import struct
 import sys
 import numpy as np
 import face
-from face import HCY, HRX, HRY, HRZ, head_hw
+from face import CHIN, HCY, HRX, HRY, HRZ, head_hw
 
 rng = np.random.default_rng(7)
 
@@ -20,7 +21,7 @@ GX, GY, GZ = X1 - X0, Y1 - Y0, Z1 - Z0
 lab = np.zeros((GX, GY, GZ), np.uint8)
 tone = np.zeros((GX, GY, GZ), np.int8)  # per-strand / per-feather shade offset
 
-EMPTY, SKIN, LIGHT_SKIN, FEET, FACE, HAIR, W_COVERT, W_MID, W_PRIMARY, HALO, EYE, GLOW = range(12)
+EMPTY, SKIN, LIGHT_SKIN, FEET, FACE, HAIR, W_COVERT, W_MID, W_PRIMARY, HALO, EYE, GLOW, EYE_EDGE = range(13)
 
 
 def gi(x, y, z):
@@ -196,26 +197,20 @@ for s in (-1, 1):
 
 body.paint(SKIN)
 # ================================================================= HEAD (one continuous sculpted surface)
-HAIRLINE = 204.5  # the sculpted face blends into the plain skull around here
-
-hx_, hy_, hz_ = np.meshgrid(np.arange(-20, 21, dtype=float), np.arange(172, 218, dtype=float),
-                            np.arange(-26, 22, dtype=float), indexing="ij")
+hx_, hy_, hz_ = np.meshgrid(face.XS.astype(float), face.YS.astype(float), np.arange(-26, 22, dtype=float), indexing="ij")
 hx2, hy2 = hx_[:, :, 0], hy_[:, :, 0]
 skull = np.clip(1 - (hx2 / HRX) ** 2 - ((hy2 - HCY) / HRY) ** 2, 0, 1)
-hw2 = head_hw(hy2)
-m_face = (1 - smoothstep(0.72, 1.0, np.abs(hx2) / np.maximum(hw2, 1e-3))) * (1 - smoothstep(HAIRLINE - 1, HAIRLINE + 4, hy2))
-m_face = np.where(hy2 < 191, 1.0, m_face)
-front = m_face * -face.depth(hx2, hy2) + (1 - m_face) * (-HRZ * np.sqrt(skull))
+front = np.where(hy2 < 203, -face.surface(), -HRZ * np.sqrt(skull))
 back = np.maximum(HRZ * np.sqrt(skull), 3.0)
-inside2 = (np.abs(hx2) <= hw2) & (hy2 >= 175.8 + 0.12 * hx2 ** 2)
-head = inside2[:, :, None] & (hz_ >= front[:, :, None]) & (hz_ <= back[:, :, None])
+under = CHIN + np.clip(0.3 * (hz_ + 8), 0, 4)  # the underside of the jaw rises toward the neck
+head = (np.abs(hx_) <= head_hw(hy_)) & (hy_ >= under) & (hz_ >= front[:, :, None]) & (hz_ <= back[:, :, None])
 hi = np.nonzero(head)
 lab[(hx_[hi] - X0).astype(int), (hy_[hi] - Y0).astype(int), (hz_[hi] - Z0).astype(int)] = SKIN
 del hx_, hy_, hz_, head, hi
 
 # relabel feet / face
 lab[:, :int(17 - Y0), :][lab[:, :int(17 - Y0), :] == SKIN] = FEET
-sx, sy, sz = slice(-15 - X0, 16 - X0), slice(174 - Y0, 209 - Y0), slice(Z0 - Z0, -5 - Z0)
+sx, sy, sz = slice(-15 - X0, 16 - X0), slice(CHIN - Y0, 209 - Y0), slice(Z0 - Z0, -5 - Z0)
 sub = lab[sx, sy, sz]
 sub[sub == SKIN] = FACE
 
@@ -325,30 +320,114 @@ def lock(p, side, layer, r0, y_end):
     return P, R
 
 
-# dark under-layer: hair volume over the whole scalp, outside the face
-cap = Field((-22, 172, -22), (22, 220, 22))
-cap.ellipsoid(HC, HR + 1.0, k=0)
-cap.paint(HAIR, only_empty=True,
-          where=lambda x, y, z: (z > -6) | ~face.in_window(x, y))
-tone[lab == HAIR] = -2
-fr = lab[:, :, :-6 - Z0]
-tone[:, :, :-6 - Z0][fr == HAIR] = 0  # no dark band along the hairline
-
+# ---- the long flowing locks at the back, exactly as in V5 (V5's wide front locks are replaced below)
+hair = []  # (path, radii, tone), painted from the scalp outwards
 for side in (-1, 1):
-    # fewer, separate top locks over a darker mass, so the grooves between them show
     for layer, count, rbase in ((0, 18, 2.6), (1, 14, 2.1), (2, 12, 1.8)):
         ps = np.clip(np.linspace(0, 1, count) + rng.uniform(-0.35, 0.35, count) / count, 0, 1)
         for li, p in enumerate(ps):
             y_front = rng.uniform(132, 150)
             y_back = rng.uniform(98, 122) if layer == 0 else rng.uniform(104, 135)
             P, R = lock(p, side, layer, rbase + rng.uniform(-0.2, 0.3), y_back if p > 0.3 else y_front)
-            tube(P, R, HAIR, only_empty=True, t=(-1, 1, 1 + li % 2)[layer])  # hair never replaces skin
+            if p > 0.34:
+                hair.append((P, R, (-1, 0, 1)[li % 3]))
 
-# keep the face clear below the hairline
-fx, fy, fz = np.meshgrid(np.arange(X0, X1), np.arange(Y0, Y1), np.arange(Z0, Z1), indexing="ij")
-face_clear = (fz < -5) & face.in_window(fx, fy.astype(float))
-lab[face_clear & (lab == HAIR)] = EMPTY
-del fx, fy, fz
+# ---- V6 hair: fringe, face-framing locks, a layered crown and the middle of the back
+hr = np.random.default_rng(6)
+PART = 1.0  # the parting sits slightly off-centre
+
+
+def scalp(p, dx=0.0):
+    """Direction to the parting: p = 0 at the forehead, 1 at the crown."""
+    b = math.radians(-52 + 120 * p)
+    return np.array([(PART + dx) / HRX, math.cos(b), math.sin(b)])
+
+
+def over(dirs, lift0, lift1, n=70, wave=0.0):
+    """Smooth path over the skull through the given directions, rising from lift0 to lift1 above it."""
+    t = np.linspace(0, 1, n)
+    d = bezier(dirs, n)
+    d /= np.linalg.norm(d, axis=1, keepdims=True)
+    side = np.cross(d, np.gradient(d, axis=0))
+    side /= np.linalg.norm(side, axis=1, keepdims=True) + 1e-9
+    d += side * (wave * np.sin(t * 7 + 40 * dirs[0][2]) * t)[:, None]  # a gentle bend, so locks are never ruler-straight
+    return HC + d * (HR + (lift0 + (lift1 - lift0) * t)[:, None])
+
+
+def taper(n, r, tip=0.5, full=0.45):
+    t = np.linspace(0, 1, n)
+    return np.where(t < full, r, r + (tip - r) * (np.maximum(t - full, 0) / (1 - full)) ** 1.3)
+
+
+# locks beside the face: they hug the cheeks to the jaw, then blow out over the shoulders as before
+for side in (-1, 1):
+    for i, (p, x0, xj, z0, r) in enumerate(((0.20, 10.2, 10.2, -7.0, 1.8), (0.28, 11.6, 11.8, -5.0, 2.0),
+                                            (0.36, 12.8, 13.2, -2.0, 2.2), (0.44, 13.6, 14.2, 1.5, 2.3),
+                                            (0.53, 13.8, 14.8, 5.0, 2.3), (0.62, 13.2, 14.8, 8.5, 2.3))):
+        x0, xj = x0 + hr.uniform(-0.3, 0.3), xj + hr.uniform(-0.3, 0.3)
+        E = np.array([side * x0, 193.0, z0])
+        d = (E - HC) / (HR + 2)
+        top = over([scalp(p, side), scalp(p, 6 * side) + (side * 0.35, 0.1, 0), d + (0, 0.55, 0), d], 1.0, 2.0)
+        y_end = hr.uniform(134, 152) if i else 158
+        ys = np.arange(192.5, y_end, -0.5)
+        fall = np.clip((175 - ys) / (175 - y_end), 0, 1)  # straight down past the chin first, as in the video
+        ph = hr.uniform(0, 2 * math.pi)
+        xs = np.interp(ys, [168, 184, 193], [xj + 0.8, xj, x0]) + (0.4 + 2.4 * fall) * np.sin(ys / 3.6 + ph)
+        xs = xs + hr.uniform(28, 38) * (0.45 if i == 0 else 1) * fall ** 1.7
+        zs = np.interp(ys, [160, 176, 193], [-9, min(z0 - 1, -4), z0])
+        for k, y in enumerate(ys):
+            fz = col_extreme(front_occ, side * xs[k], y, back=False)
+            if y < 172 and not np.isnan(fz):
+                zs[k] = min(zs[k], fz - 1.3)
+        hang = np.stack([side * running_mean(xs, 5), ys + 7 * fall ** 2, running_mean(zs, 9)], 1)
+        P = np.concatenate([top, hang])
+        hair.append((P, np.concatenate([np.full(len(top), r), taper(len(hang), r, 0.7, 0.5)]), (1, 0, -1)[i % 3]))
+    # the middle of the back, which the wind had left bare
+    for i, x0 in enumerate((1.5, 4.5, 7.5, 10.5)):
+        ys = np.arange(196, hr.uniform(100, 118), -0.5)
+        t = np.linspace(0, 1, len(ys))
+        xs = x0 + (1 + 3 * t) * np.sin(ys / 3.6 + 1.1 * i + side) + (4 + 3 * i) * t ** 1.2
+        zs = np.empty(len(ys))
+        for k, y in enumerate(ys):
+            bz = col_extreme(body_occ, side * xs[k], y, back=True)
+            zs[k] = max(np.interp(y, [168, 188, 196], [17.0, 16.5, 15.5]), -99 if np.isnan(bz) else bz + 1.5)
+        P = np.stack([side * xs, ys, running_mean(zs, 9)], 1)
+        hair.append((P, taper(len(P), 2.4, 0.7, 0.5), (1, -1, 0, 1)[i]))
+
+# scalp hair: ridged locks falling from the parting, with real grooves between them, so it never reads as a helmet
+SX, SY, SZ = np.meshgrid(np.arange(-24.0, 25), np.arange(CHIN + 3.0, 222), np.arange(-24.0, 25), indexing="ij")
+qx, qy, qz = (SX - HC[0]) / HR[0], (SY - HC[1]) / HR[1], (SZ - HC[2]) / HR[2]
+rho = (np.abs(qx) ** 2.4 + np.abs(qy) ** 2.4 + np.abs(qz) ** 2.4) ** (1 / 2.4)  # a fuller, flatter crown than an egg
+off = np.abs(SX - PART) / 16.0
+ang = np.degrees(np.arctan2(qz, qy)) + 5 * np.sin(3.2 * off + np.where(SX > PART, 0, 2))  # which lock, with a soft wave
+ridge, lt = np.zeros(SX.shape), np.zeros(SX.shape, int)
+for sgn in (-1, 1):
+    m = (SX - PART) * sgn > 0
+    edges = np.cumsum(np.concatenate([[-75], hr.uniform(11, 19, 16)]))
+    k = np.clip(np.searchsorted(edges, ang[m]) - 1, 0, 15)
+    w = np.abs((ang[m] - edges[k]) / np.diff(edges)[k] * 2 - 1)
+    ridge[m] = hr.uniform(0.0, 0.9, 16)[k] + 1.5 * np.sqrt(np.clip(1 - w ** 2, 0, 1)) - 0.6
+    lt[m] = np.where(w > 0.75, -1, hr.integers(0, 2, 16)[k])
+ridge *= smoothstep(0.02, 0.35, off)  # the parting itself is a shallow dip
+ridge *= np.maximum(smoothstep(-9, 1, SZ), smoothstep(206, 215, SY))  # the fringe below covers the forehead
+m = (rho * HR.mean() < HR.mean() + 0.8 + ridge + smoothstep(-4, 4, SZ)) & ((SY > 200) | (SZ > -4))
+p = np.stack([SX[m], SY[m], SZ[m]], 1)
+for v in range(-1, 2):
+    stamp_points(p[lt[m] == v], HAIR, only_empty=True, t=v)
+fh, ft = face.fringe()
+for i, j in zip(*np.nonzero(fh > 0)):
+    z = np.arange(-fh[i, j], 0)
+    stamp_points(np.stack([np.full(len(z), face.XS[i]), np.full(len(z), face.YS[j]), z], 1).astype(float), HAIR,
+                 only_empty=True, t=ft[i, j])
+for P, R, tn in hair:
+    tube(P, R, HAIR, only_empty=True, t=tn)  # hair never replaces skin
+
+# close one-block-wide slits between the locks at the side of the head: the game's corner shading turns them black
+part = (slice(None), slice(186 - Y0, 215 - Y0))
+hh = lab[part] == HAIR
+slit = (lab[part] == EMPTY) & np.roll(hh, 1, 2) & np.roll(hh, -1, 2) & (np.abs(np.arange(X0, X1)) > 10)[:, None, None]
+lab[part][slit] = HAIR
+tone[part][slit] = -1
 
 # ================================================================= ARMS paint (over hair)
 arms.paint(SKIN)
@@ -357,6 +436,8 @@ light = (hz + Z0) < -6
 lab[hx[light], hy[light], hz[light]] = LIGHT_SKIN
 
 # ================================================================= WINGS
+V5 = np.load("body_v5.npz")  # the approved body: everything except the head and hair is copied from it at the end
+rng.bit_generator.state = json.loads(str(V5["rng_state"]))  # and hair changes must not shift the random feathers
 pre_wing = lab.copy()  # body, hair and arms stay in front of the wing roots
 LE_CTRL = np.array([(0, 0), (8, 17), (18, 29), (30, 34), (48, 37), (66, 42), (80, 48), (90, 54), (96, 61)], float)
 
@@ -451,13 +532,14 @@ lab[keep] = pre_wing[keep]
 del pre_wing, keep
 
 # ================================================================= EYES
-for u, ey in face.EYE_CELLS:
-    for x in {u, -u}:
-        i, j = x - X0, ey - Y0
-        k = np.nonzero(lab[i, j, :] != EMPTY)[0].min()
-        lab[i, j, k] = EYE
-        if lab[i, j, k - 1] == EMPTY:
-            lab[i, j, k - 1] = GLOW
+for cells, kind in ((face.EYE_CORE, EYE), (face.EYE_EDGE, EYE_EDGE)):
+    for u, ey in cells:
+        for x in {u, -u}:
+            col = lab[x - X0, ey - Y0]
+            k = np.nonzero(col == FACE)[0].min()
+            col[k] = kind
+            if kind == EYE:
+                col[k + 1] = GLOW  # a real light source right behind the tinted glass
 
 # ================================================================= HALO
 th = np.linspace(0, 2 * math.pi, 400)
@@ -480,7 +562,7 @@ def erode(o):
 
 
 inner = erode(erode(occ))
-lab[inner & (lab != GLOW) & (lab != EYE)] = EMPTY
+lab[inner & (lab != GLOW) & (lab != EYE) & (lab != EYE_EDGE)] = EMPTY
 
 # ================================================================= SHADING -> BLOCKS
 BLOCKS = [  # name, states, avg colour (for previews)
@@ -501,12 +583,20 @@ BLOCKS = [  # name, states, avg colour (for previews)
     ("minecraft:amethyst_block", {}, (133, 97, 191)),            # 14
     ("minecraft:light_block_15", {}, (255, 255, 255)),           # 15
     ("minecraft:polished_tuff", {}, (97, 104, 99)),              # 16
+    ("minecraft:polished_blackstone", {}, (53, 49, 57)),         # 17
+    ("minecraft:mud", {}, (60, 57, 61)),                         # 18
+    ("minecraft:smooth_basalt", {}, (73, 72, 78)),               # 19
+    ("minecraft:deepslate", {"pillar_axis": "z"}, (87, 87, 89)), # 20 (its smoother end faces the front)
+    ("minecraft:cyan_terracotta", {}, (87, 91, 91)),             # 21
+    ("minecraft:pearlescent_froglight", {"pillar_axis": "z"}, (246, 240, 240)),  # 22
+    ("minecraft:purple_stained_glass", {}, (127, 63, 178)),      # 23
+    ("minecraft:purple_concrete", {}, (100, 32, 156)),           # 24
 ]
 RAMPS = {
     SKIN: [2, 4, 5, 6, 7, 16, 8, 9, 11],
     LIGHT_SKIN: [5, 7, 8, 9, 10, 11, 12, 13],
     FEET: [5, 7, 8, 9, 10, 11, 12, 13],
-    HAIR: [1, 2, 3, 4, 5, 6, 7],
+    HAIR: [17, 19, 5, 6, 20],
     W_PRIMARY: [0, 1, 2, 3, 4, 5, 6],
     W_MID: [2, 3, 4, 5, 6, 7, 8],
     W_COVERT: [4, 5, 6, 7, 8, 9, 11],
@@ -541,15 +631,26 @@ for region, ramp in RAMPS.items():
     m = lab == region
     if not m.any():
         continue
-    b = 0.5 * diffuse[m] + 0.9 * ao[m] + rng.normal(0, 0.025, m.sum())
+    if region == HAIR:  # crests of the locks light, grooves dark, no random speckle
+        b = 0.25 * diffuse[m] + 1.1 * ao[m]
+    else:
+        b = 0.5 * diffuse[m] + 0.9 * ao[m] + rng.normal(0, 0.025, m.sum())
     lo_, hi_ = np.percentile(b, [3, 97])
     q = np.clip((b - lo_) / (hi_ - lo_ + 1e-6), 0, 0.999)
-    k = np.clip((q * len(ramp)).astype(int) + tone[m], 0, len(ramp) - 1)
+    k = np.clip((q * 2 + 1.5 if region == HAIR else q * len(ramp)).astype(int) + tone[m], 0, len(ramp) - 1)
     blk[m] = np.array(ramp)[k]
 fi, fj, _ = np.nonzero(lab == FACE)  # the face is painted by hand, column by column
-blk[lab == FACE] = np.array(face.TONE_BLOCKS)[face.paint()[fi + X0 - face.XS[0], fj + Y0 - face.YS[0]]]
-blk[lab == EYE] = 14
-blk[lab == GLOW] = 15
+blk[lab == FACE] = np.array(face.TONES)[face.tones()[fi + X0 - face.XS[0], fj + Y0 - face.YS[0]]]
+blk[lab == EYE] = 23
+blk[lab == GLOW] = 22
+blk[lab == EYE_EDGE] = 14
+
+# everything that is not head or hair is V5's, block for block
+old = V5["lab"]
+fixed = (old != EMPTY) & ~np.isin(old, (HAIR, FACE, EYE, GLOW)) & ~np.isin(lab, (FACE, EYE, EYE_EDGE))
+fixed &= (old != SKIN) | (np.arange(Y0, Y1)[None, :, None] < 176)
+blk[fixed] = V5["blk"][fixed]
+lab[fixed] = old[fixed]
 
 # ================================================================= CROP + EXPORT
 occ = blk >= 0

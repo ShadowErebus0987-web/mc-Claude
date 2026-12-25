@@ -1,16 +1,24 @@
-"""The Dark Angel's face: one sculpted depth map, plus a hand-painted tone map at block resolution.
+"""The Dark Angel's face (V6), proportioned from the winged statue in the reference video (0:08.6).
 
-x = left/right (0 = centre line), y = up. depth() is how far the surface sits forward of the head centre.
-Run `python3 face.py out.png texture_dir` for a quick front/profile preview without building the whole statue.
+That face is 8 blocks wide and was measured block by block: eyes level and wide apart (the gap is 37% of the face),
+bright 1-block eyes with a half-block inner corner, a nose ending one block below them, no drawn mouth, and a chin
+5.5 blocks under the eyes. Here one of its blocks is 2.25 of ours.
+
+x = left/right (0 = centre line), u = |x|, y = up. Depth is how far the surface sits forward of the head centre.
 """
 import numpy as np
 
-HCY, HRX, HRY, HRZ = 195.9, 14.0, 17.4, 15.6   # skull ellipsoid (centre y, radii)
+HCY, HRX, HRY, HRZ = 195.6, 11.4, 16.2, 14.0      # skull ellipsoid under the hair (centre y, radii)
 XS, YS = np.arange(-20, 21), np.arange(172, 218)  # the head's block columns
+CHIN = 179
 
-# tones, dark -> light, then the line colour (indices into generate.BLOCKS)
-DEEP, SHADOW, BASE, LIGHT, LINE = range(5)
-TONE_BLOCKS = [5, 7, 9, 11, 0]  # cobbled deepslate, tuff, stone, andesite, blackstone
+# stone gradient, dark -> light (indices into generate.BLOCKS). The light half is smooth, so skin reads as polished.
+TONES = [17, 19, 20, 20, 21, 21]
+
+# eyes: (u, y). Level, wide apart, calm: a bright 2x2 core, a fine inner corner and a fine outer corner.
+EYE_CORE = [(5, 191), (6, 191), (5, 190), (6, 190)]
+EYE_EDGE = [(4, 190), (7, 191)]
+LID = [(4, 191), (4, 192), (5, 192), (6, 192), (7, 192)]    # upper lid: overhangs the eye by one block
 
 
 def smoothstep(e0, e1, x):
@@ -23,143 +31,93 @@ def g2(x, y, cx, cy, sx, sy):
 
 
 def head_hw(y):
-    """Half-width of the head seen from the front: skull dome above, jaw tapering to a narrow chin."""
+    """Half-width of the head from the front: skull dome, soft cheeks, jaw tapering to a short rounded chin."""
     dome = HRX * np.sqrt(np.clip(1 - ((y - HCY) / HRY) ** 2, 0, 1))
-    jaw = 4.4 + 9.4 * smoothstep(176.0, 192.5, y) ** 0.95
-    return np.where(y >= 191.5, dome, jaw)
+    jaw = np.interp(y, [179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 190, 193, 196],
+                    [2.4, 3.6, 4.6, 5.5, 6.3, 7.0, 7.7, 8.3, 8.9, 9.4, 10.1, 10.8, 11.4])
+    return np.where(y >= 196, dome, np.minimum(jaw, np.where(y > 190, dome, 99)))
 
 
-def in_window(x, y):
-    """Part of the face the hair leaves open: a pointed arch under the centre parting, curtains at the sides."""
-    u = np.abs(x)
-    side = 9.7 + 0.6 * smoothstep(198.0, 190.0, y) - 0.35 * np.maximum(190.0 - y, 0)  # hair curtains at the sides
-    return (u < np.minimum(head_hw(y) * 0.97, side)) & (y > 174) & (y < 206.5 - 0.55 * u - 0.02 * u * u)
-
-
-def depth(x, y, base_weight=1.0):
-    """Forward depth of the face surface. A smooth base oval plus features, so it stays one surface."""
+def depth(x, y):
     x, y = np.asarray(x, float), np.asarray(y, float)
     u = np.abs(x)
     hw = np.maximum(head_hw(y), 1e-3)
-    base = np.interp(y, [176, 180, 186, 192, 200, 206], [10.8, 12.3, 13.3, 14.0, 14.6, 14.2])
-    d = base_weight * base * np.clip(1 - (x / hw) ** 2, 0, 1) ** 0.38
-
-    # brow: a soft arched ridge over each eye, joined across the nose root
-    brow_y = 199.2 - 0.04 * (u - 6.0) ** 2
-    d += 1.0 * np.exp(-0.5 * ((y - brow_y) / 1.0) ** 2) * smoothstep(1.0, 3.0, u) * (1 - smoothstep(8.5, 11.0, u))
-    d += 0.5 * g2(x, y, 0, 198.0, 2.0, 1.4)
-    # eyes: a socket with the lid bulging back out of it
-    d -= 2.3 * g2(u, y, 5.6, 194.6, 2.8, 1.7)
-    d += 1.0 * g2(u, y, 5.6, 194.5, 2.0, 1.1)
-
-    # nose: narrow at the root, widening and rising to the tip, with a clean underside
-    ny = np.clip((196.5 - y) / 8.5, 0, 1)
-    h = 0.5 + 3.2 * ny ** 1.6
-    h = h * np.where(y < 188.0, np.exp(-((188.0 - y) / 1.6) ** 2), 1.0)
-    h = h * np.where(y > 196.5, np.exp(-((y - 196.5) / 1.2) ** 2), 1.0)
-    w = 2.0 + 1.0 * ny
-    d += h * np.clip(1 - (x / w) ** 2, 0, 1) ** 2
-    d += 1.0 * g2(u, y, 2.1, 187.7, 0.8, 0.9)             # nostril wings
-
-    # cheeks
-    d += 0.9 * g2(u, y, 8.0, 190.8, 2.6, 2.2)             # cheekbone
-    d += 0.5 * g2(u, y, 5.0, 189.3, 2.2, 1.8)             # front of the cheek
-    d -= 0.5 * g2(u, y, 7.5, 185.5, 2.2, 2.0)             # hollow below it
-
-    # mouth and chin
-    d += 0.6 * g2(x, y, 0, 183.6, 4.5, 2.4)               # the mouth sits on a slight swell
-    d += 0.9 * g2(x, y, 0, 184.1, 2.6, 0.75)              # upper lip
-    d -= 0.35 * g2(x, y, 0, 185.4, 0.7, 0.9)              # philtrum
-    d += 1.1 * g2(x, y, 0, 182.1, 2.2, 0.85)              # lower lip
-    d -= 0.7 * g2(x, y, 0, 183.1, 3.2, 0.4)               # lip line
-    d -= 0.5 * g2(u, y, 3.6, 183.1, 0.8, 0.7)             # mouth corners
-    d -= 0.6 * g2(x, y, 0, 180.5, 2.2, 0.7)               # groove under the lower lip
-    d += 1.8 * g2(x, y, 0, 178.5, 2.5, 1.6)               # chin
+    base = np.interp(y, [179, 181, 184, 187, 191, 195, 206], [11.4, 12.2, 12.6, 12.9, 13.0, 13.3, 13.2])
+    d = base * np.clip(1 - (x / hw) ** 2, 0, 1) ** 0.40
+    d -= 1.5 * g2(u, y, 5.6, 190.8, 2.0, 1.4)       # socket
+    d += 0.5 * g2(x, y, 0, 190.5, 1.2, 2.2)         # low bridge
+    d += 0.5 * g2(u, y, 6.0, 187.4, 1.9, 1.3)       # soft cheek
     return d
 
 
-# The face is drawn by hand, one character per block. Each row is one y level (top row = y 206) and runs from
-# the centre line (x = 0) outwards; both sides mirror it. '=' deep, '-' shadow, '.' base, '+' light, '#' line, 'E' eye.
-FACE_TOP = 206
-FACE_ROWS = """
--
-..-
-...-
-++...-
-+++...-
-+++....-
-++..====-
-...=....=-
-.........-
-+.-..++..-
-+.-.####.-
-+.--EEEE#-
-+.-.EEEE.-
-+........-
-+....+++..-
-+...+++++.-
-+...++++..-
-++.-.....-
-++.-.....-
--=-.....--
-......---
-.-....---
----...---
-===-..--
-++....--
---...--
-....--
-++..--
-++.--
-..--
---
-""".split("\n")[1:-1]
-CODES = {"=": DEEP, "-": SHADOW, ".": BASE, "+": LIGHT, "#": LINE, "E": BASE}
-EYE_CELLS = [(u, FACE_TOP - r) for r, row in enumerate(FACE_ROWS) for u, ch in enumerate(row) if ch == "E"]
+def surface():
+    """Whole-block height map: the sculpture above, with exact lids, eyes, nose, mouth and chin."""
+    X, Y = np.meshgrid(XS, YS, indexing="ij")
+    H = np.floor(depth(X, Y)).astype(int)
+    brow = [(3, 190), (3, 191), (3, 192), (3, 193), (4, 193), (5, 193), (6, 193), (7, 193)]  # no dark pockets around the lid
+    for cells, h in ((EYE_CORE + EYE_EDGE, 10), (LID, 12), (brow, 12)):
+        for u, y in cells:
+            H[[u - XS[0], -u - XS[0]], y - YS[0]] = h
+    # small nose tip, then only a soft ledge under the upper lip for a mouth: no slot, no outline
+    for y, row in {193: (12, 12, 12), 192: (12, 12, 12), 191: (12, 12, 12), 190: (12, 12, 12), 189: (13, 12, 12),
+                   188: (13, 13, 12), 187: (12, 12, 12), 186: (12, 12, 12), 185: (12, 12, 12),
+                   184: (12, 12, 12), 183: (12, 12, 11), 182: (11, 11, 11), 181: (11, 11, 11), 180: (11, 11, 10),
+                   179: (10, 10, 8)}.items():
+        for u, h in enumerate(row):
+            H[[u - XS[0], -u - XS[0]], y - YS[0]] = h
+    return H
 
 
-def paint():
-    """Tone of every head column, shape (len(XS), len(YS)). Columns outside the drawing stay in shadow."""
-    t = np.full((len(XS), len(YS)), SHADOW, np.int8)
-    for r, row in enumerate(FACE_ROWS):
-        for u, ch in enumerate(row):
-            for x in {u, -u}:
-                t[x - XS[0], FACE_TOP - r - YS[0]] = CODES[ch]
+def tones():
+    """Index into TONES for every column: light in the middle, darker toward the hair and jaw, as in the video."""
+    X, Y = np.meshgrid(XS.astype(float), YS.astype(float), indexing="ij")
+    U = np.abs(X)
+    v = 0.92 - 0.80 * smoothstep(0.62, 1.05, U / np.maximum(head_hw(Y), 1e-3))
+    v -= 0.22 * smoothstep(184, 179, Y) * smoothstep(1, 4, U)               # the jaw sinks into shadow
+    v -= 0.25 * g2(U, Y, 5.6, 192.0, 1.6, 0.6)                              # soft lid shadow, not a frown
+    t = np.clip(np.round(v * (len(TONES) - 1)), 0, len(TONES) - 1).astype(int)
+    for u, y in LID:
+        t[[u - XS[0], -u - XS[0]], y - YS[0]] = 1
     return t
 
 
-if __name__ == "__main__":  # quick preview: front view with real textures, plus the centre profile
-    import sys
-    from PIL import Image
-    TEX = sys.argv[2].rstrip("/") + "/"  # folder of Bedrock block textures (bedrock-samples)
-    names = ["cobbled_deepslate", "tuff", "stone", "stone_andesite", "blackstone", "amethyst_block", "deepslate_tiles"]
-    tex = [np.asarray(Image.open(TEX + n + ".png").convert("RGB").crop((0, 0, 16, 16)), float) for n in names]
+# fringe: strands rooted along the parting that cover the forehead down to just above the eyes, with uneven tips.
+# (points (x, y) from root to tip, half-width, height above the head, tone)
+STRANDS = [
+    (((1.0, 214), (8.5, 210), (12.4, 201), (10.0, 189.0)), 2.6, 1.0, 1),
+    (((1.0, 212), (6.0, 209), (10.0, 201), (7.6, 193.2)), 2.4, 1.4, 0),
+    (((1.0, 210), (4.0, 207), (7.2, 201), (4.8, 193.6)), 2.3, 1.7, 1),
+    (((1.0, 208), (2.2, 205), (4.0, 200), (2.0, 193.6)), 2.0, 1.9, 0),
+    (((1.0, 214), (-6.8, 211), (-12.6, 202), (-9.8, 190.0)), 2.7, 1.0, 1),
+    (((1.0, 212), (-4.0, 210), (-10.2, 202), (-7.8, 193.6)), 2.4, 1.4, 0),
+    (((1.0, 210), (-2.0, 207), (-7.0, 202), (-5.2, 193.2)), 2.4, 1.7, 1),
+    (((1.0, 208), (0.0, 205), (-3.6, 200), (-1.6, 192.8)), 2.2, 2.0, 0),
+]
+
+
+def fringe():
+    """Height map of the front hair (-99 = none) and its tone: rounded strands, darker in the grooves between them."""
     X, Y = np.meshgrid(XS.astype(float), YS.astype(float), indexing="ij")
-    H = np.floor(depth(X, Y)).astype(int)
-    T = paint().astype(int)
-    for u, y in EYE_CELLS:
-        T[u - XS[0], y - YS[0]] = T[-u - XS[0], y - YS[0]] = 5
-    skull = 1 - (X / HRX) ** 2 - ((Y - HCY) / HRY) ** 2
-    inside = (np.abs(X) <= head_hw(Y)) & (Y >= 175.8 + 0.12 * X ** 2)
-    win = in_window(X, Y) & inside
-    T[~win] = 6
-    H[~win] = H.max() + 1                                          # hair stands proud of the skin
-    S = 16
-    img = np.zeros((len(YS) * S, (len(XS) + 30) * S, 3), float) + (150, 185, 230)
-    for i in range(len(XS)):
-        for j in range(len(YS)):
-            if not (inside[i, j] or skull[i, j] > 0):
-                continue
-            nb = H[max(i - 1, 0):i + 2, max(j - 1, 0):j + 2]
-            ao = 1 - 0.04 * min((nb > H[i, j]).sum(), 5)           # rough stand-in for smooth lighting
-            r = len(YS) - 1 - j
-            img[r * S:(r + 1) * S, i * S:(i + 1) * S] = tex[T[i, j]] * ao
-    c = len(XS) // 2                                               # profile of the centre line, facing left
-    for j in range(len(YS)):
-        if inside[c, j]:
-            r = len(YS) - 1 - j
-            x0 = (len(XS) + 26 - H[c, j]) * S
-            img[r * S:(r + 1) * S, x0:(len(XS) + 28) * S] = tex[T[c, j] if win[c, j] else 6].mean((0, 1))
-    Image.fromarray(img.clip(0, 255).astype(np.uint8)).save(sys.argv[1])
-    assert (T == T[::-1]).all(), "face must be symmetric"
-    print({n: int((T[win] == k).sum()) for k, n in enumerate(["deep", "shadow", "base", "light", "line", "eye"])})
+    base = 13.6 * np.sqrt(np.clip(1 - (X / 14.6) ** 2 - ((Y - HCY) / 18.0) ** 2, 0, 1)) - 0.30 * np.maximum(198 - Y, 0)
+    under = (Y >= 195.5) & (Y < 211) & (np.abs(X) < 12)  # a closed layer below the strands, so no skin shows through
+    H, T = np.where(under, np.maximum(base, np.where(Y < 203, surface() + 1, 0)), -99.0), np.full(X.shape, -1)
+    t = np.linspace(0, 1, 160)[:, None]
+    for pts, w, lift, tn in STRANDS:
+        a, b, c, d = np.array(pts, float)
+        P = (1 - t) ** 3 * a + 3 * (1 - t) ** 2 * t * b + 3 * (1 - t) * t ** 2 * c + t ** 3 * d
+        dist = np.hypot(X[..., None] - P[:, 0], Y[..., None] - P[:, 1])
+        W = w * np.interp(t[:, 0], [0, 0.25, 0.7, 1], [0.75, 1, 1, 0.3])
+        k, q = (dist / W).argmin(-1), (dist / W).min(-1)
+        h = np.where(q <= 1, base + 0.5 * lift + 1.2 * (1 - q ** 2), -99)
+        up = h > H
+        H[up], T[up] = h[up], (tn - ((q > 0.75) & (t[k, 0] > 0.35)))[up]
+    H = np.floor(H).astype(int)
+    P = np.pad(H, 1, constant_values=-99)
+    return np.minimum(H, np.max([P[2:, 1:-1], P[:-2, 1:-1], P[1:-1, 2:], P[1:-1, :-2]], 0)), T  # no lone spikes
+
+
+if __name__ == "__main__":
+    assert (surface() == surface()[::-1]).all() and (tones() == tones()[::-1]).all(), "the face must be symmetric"
+    for y in range(200, CHIN - 1, -1):
+        j = y - YS[0]
+        print(y, " ".join(f"{h:2d}" for h in surface()[20:33, j]), "  ", "".join(str(k) for k in tones()[20:33, j]))
